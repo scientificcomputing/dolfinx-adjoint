@@ -1,4 +1,4 @@
-FROM ghcr.io/fenics/dolfinx/dolfinx:nightly
+FROM ghcr.io/fenics/dolfinx/dolfinx:stable
 
 ENV DEB_PYTHON_INSTALL_LAYOUT=deb_system
 
