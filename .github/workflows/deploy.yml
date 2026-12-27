@@ -1,65 +1,204 @@
-name: Github Pages
+name: Publish documentation
 
+# The web page has the documentation of main, built against DOLFINx nightly, where its root leads,
+# of the newest release as "stable", and of each older minor release, which the version switcher
+# lists. Each version is built once and its HTML archived in the `docs-archive` release, so a push
+# to main only rebuilds main, and a new tag only builds that tag. A version is only published if
+# its tests pass and every demo runs: otherwise it keeps its archived build.
+#
+# Only runs on main deploy: GitHub Pages can drop a deployment from a tag whose commit main already
+# deployed (actions/deploy-pages#383). A pushed tag thus starts a run on main, which builds and
+# publishes it.
+# See .github/docs-versions.toml and .github/scripts/docs_site.py.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to publish, without building main again. Leave empty to build main"
+        required: false
+        default: ""
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
+  # Weekly build on Mondays at 8 am, to follow DOLFINx nightly
+  schedule:
+    - cron: "0 8 * * 1"
+
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Allow one concurrent deployment
+# Allow one concurrent deployment, without cancelling one that is in progress
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+env:
+  ARCHIVE: docs-archive
+  GH_REPO: ${{ github.repository }}
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
+  # The run on main waits for this one, as they are in the same concurrency group
+  publish-tag:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # To start the run on main
+    steps:
+      - name: Publish the release from main
+        env:
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: gh workflow run deploy.yml --ref "$MAIN" -f tag="$GITHUB_REF_NAME"
 
-  check-formatting:
-    uses: ./.github/workflows/check_formatting.yml
+  plan:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
-  test-package:
-    uses: ./.github/workflows/test_package.yml
+      - name: List archived builds
+        run: python3 .github/scripts/docs_site.py archived
 
-  build-docs:
+      - name: Plan builds
+        id: plan
+        env:
+          TAG: ${{ inputs.tag }}
+        run: python3 .github/scripts/docs_site.py plan ${TAG:+--tag "$TAG"}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site-plan
+          path: plan.json
+          retention-days: 1
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     uses: ./.github/workflows/build_docs.yml
+    with:
+      label: ${{ matrix.label }}
+      ref: ${{ matrix.ref }}
+      image: ${{ matrix.image }}
+      asset: ${{ matrix.asset }}
 
+  assemble:
+    needs: [plan, build]
+    # Publish whatever built: other versions keep their archived build
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    permissions:
+      contents: write # To keep the builds in the docs-archive release
+      pages: read # For the base path of the web page, from configure-pages
+    outputs:
+      id: ${{ steps.mark.outputs.id }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: site-plan
+
+      # The builds and the marks of failed builds. Nothing matching is fine, but a failed
+      # download stops the deploy.
+      - name: Download fresh builds
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "{docs,failed}-*"
+          path: fresh
+          merge-multiple: true
+
+      # main is archived too, so that a failed nightly build falls back to the last one that built.
+      # A release that failed keeps its mark, so that it isn't built again on every run.
+      - name: Archive fresh builds
+        run: |
+          gh release view "$ARCHIVE" > /dev/null 2>&1 \
+            || gh release create "$ARCHIVE" --prerelease --latest=false \
+                 --title "Documentation archive" \
+                 --notes "Built HTML of each version of the documentation, used to publish the web page. Do not delete."
+          shopt -s nullglob
+          for f in fresh/*.tar.gz fresh/*.failed; do
+            gh release upload "$ARCHIVE" "$f" --clobber
+          done
+          python3 .github/scripts/docs_site.py archived
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Assemble site
+        run: |
+          python3 .github/scripts/docs_site.py assemble --used used.txt \
+            --base-path "${{ steps.pages.outputs.base_path }}" fresh site
+
+      - name: Add version switcher
+        run: python3 .github/scripts/docs_site.py inject site
+
+      # Read back from the web page by the deploy job
+      - name: Mark the site with this run
+        id: mark
+        run: |
+          id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "$id" > site/_versions/deployed.txt
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Remove unused builds from the archive
+        run: |
+          for asset in $(cut -f1 archived.txt); do
+            if ! grep -qxF "$asset" used.txt; then
+              echo "Removing ${asset}"
+              gh release delete-asset "$ARCHIVE" "$asset" --yes
+            fi
+          done
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  # A job of its own: in the job that uploads the Pages artifact, deploy-pages can list the run's
+  # artifacts before the new one shows up, and fail (actions/deploy-pages#451). Re-running this
+  # job alone then deploys the artifact that is already uploaded.
   deploy:
-    needs: [test-package, build-docs]
-
+    needs: assemble
+    # Without this, the job is skipped when any version fails to build
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     runs-on: ubuntu-latest
     steps:
-      - name: Download docs artifact
-        # docs artifact is uploaded by build-docs job
-        uses: actions/download-artifact@v8
-        with:
-          name: documentation
-          path: "./public"
-
-    #   - name: Download docs artifact
-    #     # docs artifact is uploaded by build-docs job
-    #     uses: actions/download-artifact@v3
-    #     with:
-    #       name: code-coverage-report
-    #       path: "./public/code-coverage-report"
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: "./public"
-
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+      # deploy-pages can report success without the web page changing. Pages are cached for up to
+      # 10 minutes, so wait a bit longer than that before giving up.
+      - name: Check that the web page is updated
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          EXPECTED: ${{ needs.assemble.outputs.id }}
+        run: |
+          for _ in $(seq 44); do
+            found=$(curl -fsSL --max-time 30 "${PAGE_URL%/}/_versions/deployed.txt" || true)
+            if [ "$found" = "$EXPECTED" ]; then
+              echo "${PAGE_URL} is updated"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::GitHub Pages reported success, but ${PAGE_URL} isn't updated (expected ${EXPECTED}, found '${found}'). Run this workflow by hand on main."
+          exit 1

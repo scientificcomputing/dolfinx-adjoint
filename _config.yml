@@ -16,7 +16,7 @@ execute:
 
 # Information about where the book exists on the web
 repository:
-  url: https://github.com/jorgensd/dxa # Online location of your book
+  url: https://github.com/scientificcomputing/dolfinx-adjoint # Online location of your book
   branch: main
 
 html:
@@ -35,7 +35,14 @@ parse:
     - linkify
 
 sphinx:
+  # Merge `config` into what Jupyter Book derives from the settings above. Otherwise setting
+  # html_theme_options removes the GitHub buttons
+  recursive_update: true
   config:
+    html_theme_options:
+      # pydata-sphinx-theme puts a search button in a top navbar unless this is
+      # set; sphinx-book-theme >= 1.3 no longer hides it, giving two search bars
+      navbar_persistent: []
     html_last_updated_fmt: "%b %d, %Y"
     nb_execution_show_tb: True
     nb_custom_formats:
@@ -45,11 +52,11 @@ sphinx:
     suppress_warnings: ["mystnb.unknown_mime_type"]
     codeautolink_concat_default: True
     intersphinx_mapping:
-      basix : ["https://docs.fenicsproject.org/basix/main/python/", null]
-      ffcx : ["https://docs.fenicsproject.org/ffcx/main/", null]
-      ufl : ["https://docs.fenicsproject.org/ufl/main/", null]
-      dolfinx : ["https://docs.fenicsproject.org/dolfinx/main/python/", null]
-      scifem: ["http://scientificcomputing.github.io/scifem/", null]
+      basix : ["https://docs.fenicsproject.org/basix/v0.12.0/python/", null]
+      ffcx : ["https://docs.fenicsproject.org/ffcx/v0.12.0/", null]
+      ufl : ["https://docs.fenicsproject.org/ufl/2026.3.0/", null]
+      dolfinx : ["https://docs.fenicsproject.org/dolfinx/v0.12.0/python/", null]
+      scifem: ["http://scientificcomputing.github.io/scifem/stable", null]
       petsc4py: ["https://petsc.org/release/petsc4py/", null]
       mpi4py: ["https://mpi4py.readthedocs.io/en/stable", null]
       numpy: ["https://numpy.org/doc/stable/", null]

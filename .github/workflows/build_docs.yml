@@ -1,63 +1,121 @@
-name: Build documentation
+name: Build a version of the documentation
 
+# Tests one commit of dolfinx-adjoint in one DOLFINx image and builds its documentation, and uploads
+# the HTML as the tarball `asset` in the artifact `docs-<label>`, only if the tests pass and every
+# demo runs. A release that fails to install, test or build uploads a `.failed` mark instead, so
+# that the deploy workflow doesn't build it again. The deploy workflow (deploy.yml) uses this
+# for each version of the web page, and docs_pr.yml for pull requests, without the tests.
 on:
-  push:
-    branches:
-      - "**"
-  pull_request:
-    branches:
-      - main
   workflow_call:
-  workflow_dispatch:
+    inputs:
+      label:
+        description: "Name of the build, e.g. main, v0.4 or pr-nightly"
+        type: string
+        required: true
+      ref:
+        description: "Commit, branch or tag to build"
+        type: string
+        required: true
+      image:
+        description: "DOLFINx image to build in"
+        type: string
+        required: true
+      asset:
+        description: "Name of the tarball of the HTML, e.g. docs-v0.4.1-0123abcd.tar.gz"
+        type: string
+        required: true
+      tests:
+        description: "Run the tests before building, so that only a working version is built"
+        type: boolean
+        default: true
 
 env:
-  PUBLISH_DIR: ./_build/html
+  DEB_PYTHON_INSTALL_LAYOUT: deb_system
+  PIP_NO_BUILD_ISOLATION: 0
   PYVISTA_OFF_SCREEN: false
   PYVISTA_JUPYTER_BACKEND: "html"
-  LIBGL_ALWAYS_SOFTWARE: 1
-  # pyvista renders the demo scenes through VTK, which needs a GL context. With no X
-  # server on the runner VTK fell back to EGL, where `LIBGL_ALWAYS_SOFTWARE` is refused
-  # ("Not allowed to force software rendering when API explicitly selects a hardware
-  # device"), and every recorded frame came out as unlit black fragments while the build
-  # still went green. OSMesa renders in software without an X server or an EGL device.
-  VTK_DEFAULT_OPENGL_WINDOW: vtkOSOpenGLRenderWindow
-  PIP_NO_BUILD_ISOLATION: 0
+  # VTK renders with EGL (libegl1), in software without a GPU. Don't set LIBGL_ALWAYS_SOFTWARE with
+  # it: Mesa refuses that, and the frames came out as unlit black fragments in a green build.
+  # Without this, VTK tries X11 before EGL, and warns that there is no X server
+  VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
+  OMPI_ALLOW_RUN_AS_ROOT: 1
+  OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
+  PRTE_MCA_rmaps_default_mapping_policy: :oversubscribe
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    container: ghcr.io/fenics/dolfinx/lab:nightly
+    name: Build ${{ inputs.label }}
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    env:
+      ASSET: ${{ inputs.asset }}
+      PUBLISH_DIR: ./_build/html
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
-      - name: Install graphviz
-        run: apt update && apt install -y graphviz-dev
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends graphviz graphviz-dev libegl1
 
-      - name: Install mesa-utils
-        run: apt-get update && apt-get install -y mesa-utils
-
-
-      - name: Install dependencies
+      # moola isn't on PyPI, so it can't be listed in pyproject.toml
+      - name: Install dolfinx-adjoint with its test and documentation dependencies
+        id: install
         run: |
           python3 -m pip install git+https://github.com/funsim/moola.git
-          python3 -m pip install ".[docs]"
+          python3 -m pip install ".[docs,test]"
 
-      - name: Build docs
-        run: jupyter book build .
+      - name: Run the tests
+        id: tests
+        if: ${{ inputs.tests }}
+        run: python3 -m pytest -v
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        # always upload artifact, which can include error messages
-        if: always()
-        with:
-          name: documentation
-          path: ${{ env.PUBLISH_DIR }}
-          retention-days: 2
-          if-no-files-found: error
-
-      - name: Show error reports
-        if: failure()
+      # A demo that raises only gives a warning, and its traceback in reports/
+      - name: Build the documentation
+        id: book
         run: |
-          find _build/html/reports -type f -print -exec cat {} \;
+          jupyter book build --keep-going .
+          if [ -d "$PUBLISH_DIR/reports" ]; then
+            find "$PUBLISH_DIR/reports" -name '*.err.log' -exec cat {} +
+            echo "::error::A demo failed to run, see its traceback above"
+            exit 1
+          fi
+
+      # A tarball keeps hidden files and permissions, and is what gets archived
+      - name: Package the HTML
+        run: tar -czf "$ASSET" -C "$PUBLISH_DIR" .
+
+      - name: Upload the HTML
+        uses: actions/upload-artifact@v7
+        with:
+          name: docs-${{ inputs.label }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 2
+
+      # So that the deploy workflow doesn't build the release again until the mark is deleted.
+      # Other failures, such as of the checkout, are more likely to pass next time, so the release
+      # is built again. Only releases are marked: main is built again on every push.
+      - name: Mark the build as failed
+        if: >-
+          ${{ failure() && startsWith(inputs.label, 'v') && (steps.install.outcome == 'failure'
+          || steps.tests.outcome == 'failure' || steps.book.outcome == 'failure') }}
+        env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WHAT: ${{ inputs.ref }} in ${{ inputs.image }}
+        run: |
+          MARK="${ASSET%.tar.gz}.failed"
+          echo "Failed to build ${WHAT}: ${RUN}" > "$MARK"
+          echo "MARK=$MARK" >> "$GITHUB_ENV"
+
+      - name: Upload the mark
+        if: ${{ failure() && env.MARK }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-${{ inputs.label }}
+          path: ${{ env.MARK }}
+          retention-days: 2
