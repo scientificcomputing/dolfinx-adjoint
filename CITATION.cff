@@ -20,5 +20,5 @@ keywords:
   - Adjoint
   - Optimization
 license: MIT
-version: v0.4.1
+version: v0.4.2.dev0
 date-released: '2026-08-06'
