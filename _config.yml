@@ -72,4 +72,4 @@ sphinx:
   - 'sphinx.ext.viewcode'
   - 'sphinx.ext.intersphinx'
   - 'sphinx_codeautolink'
-exclude_patterns: [".pytest_cache/*"]
+exclude_patterns: [".pytest_cache/*", ".github/*"]
