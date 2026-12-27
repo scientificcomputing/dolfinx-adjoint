@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: ["stable", "nightly"]
+        # v0.11.0 is the oldest DOLFINx supported, see `dependencies` in pyproject.toml. It is
+        # pinned, as `stable` moves on with each DOLFINx release.
+        label: ["v0.11.0", "stable", "nightly"]
 
     env:
       OMPI_ALLOW_RUN_AS_ROOT: 1
@@ -31,6 +33,10 @@ jobs:
 
       - name: Install package
         run: python3 -m pip install .[test]
+
+      # So that a dependency can't silently replace the DOLFINx of the image
+      - name: Show the installed FEniCSx versions
+        run: python3 -m pip list | grep -i fenics
 
       - name: Run tests
         run: python3 -m pytest -vs .

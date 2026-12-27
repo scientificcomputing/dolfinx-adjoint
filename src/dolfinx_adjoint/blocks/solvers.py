@@ -15,7 +15,7 @@ import ufl
 from fenicsx_compat import bcs_by_block, ghost_update
 
 from ..types import Function
-from ..typing_utils import MaybeBlocked, MaybeBlockedMatrix, NestedSequence
+from ..typing_utils import MaybeBlocked, MaybeBlockedMatrix, NestedSequence, as_list
 from ..ufl_utils import assign_mixed_parts, sum_form
 from .assembly import _create_vector, _SpecialVector, _vector, assemble_compiled_form
 
@@ -375,10 +375,10 @@ class _ProblemBlockBase(pyadjoint.Block, abc.ABC):
             if placeholder is not None:
                 placeholder.x.array[:] = block_variable.saved_output.x.array[:]
                 placeholder.x.scatter_forward()
-        state_list = state_placeholder if isinstance(state_placeholder, list) else [state_placeholder]
-        for placeholder, out_bv in zip(state_list, self.get_outputs(), strict=True):
-            placeholder.x.array[:] = out_bv.saved_output.x.array[:]
-            placeholder.x.scatter_forward()
+        state_list = as_list(state_placeholder)
+        for state_i, out_bv in zip(state_list, self.get_outputs(), strict=True):
+            state_i.x.array[:] = out_bv.saved_output.x.array[:]
+            state_i.x.scatter_forward()
 
         # 3. Assemble RHS Vector utilizing the shared solver's cached vector,
         # accumulating only the dependencies that actually have a
@@ -529,13 +529,10 @@ class _ProblemBlockBase(pyadjoint.Block, abc.ABC):
         if compute_bdy:
             problem._ensure_hessian_placeholders()
             adj_sol_placeholder = problem.adjoint_solution_placeholder
-            placeholder_list = adj_sol_placeholder if isinstance(adj_sol_placeholder, list) else [adj_sol_placeholder]
-            adj_sol_list = (
-                self._adjoint_solutions if isinstance(self._adjoint_solutions, list) else [self._adjoint_solutions]
-            )
-            for placeholder, sol in zip(placeholder_list, adj_sol_list, strict=True):
-                placeholder.x.array[:] = sol.x.array[:]
-                placeholder.x.scatter_forward()
+            adj_sol_list: list[Function] = as_list(self._adjoint_solutions)
+            for adj_placeholder_i, adj_sol_i in zip(as_list(adj_sol_placeholder), adj_sol_list, strict=True):
+                adj_placeholder_i.x.array[:] = adj_sol_i.x.array[:]
+                adj_placeholder_i.x.scatter_forward()
             reaction_template = problem._get_or_build_adjoint_reaction_template()
             self._adj_sol_bdy = self._compute_boundary_reaction(dJdu_snapshot, reaction_template)  # type: ignore[arg-type]
         else:
@@ -806,7 +803,7 @@ class _ProblemBlockBase(pyadjoint.Block, abc.ABC):
         _, seed_placeholders, state_placeholder = problem._get_or_build_tlm_rhs_templates()
         hessian_templates = problem._get_or_build_hessian_templates()
 
-        state_list = state_placeholder if isinstance(state_placeholder, list) else [state_placeholder]
+        state_list = as_list(state_placeholder)
         adj_sol_placeholders = problem.adjoint_solution_placeholder
         adj_sol_placeholder_list = (
             adj_sol_placeholders if isinstance(adj_sol_placeholders, list) else [adj_sol_placeholders]
@@ -1495,7 +1492,7 @@ class NonlinearProblemBlock(_ProblemBlockBase):
         replacement_functions = self.get_outputs()
         replacement_map = self._create_replace_map(self._rhs)
 
-        u_list = self._u if isinstance(self._u, list) else [self._u]
+        u_list: list[Function] = as_list(self._u)
         for u, block in zip(u_list, replacement_functions):
             replacement_map[u] = block.saved_output
 
@@ -1551,7 +1548,7 @@ class NonlinearProblemBlock(_ProblemBlockBase):
             problem: This block's owning Problem (see ``self.get_reference_problem()``).
         """
         state_placeholder = problem.residual_state_placeholder
-        state_list = state_placeholder if isinstance(state_placeholder, list) else [state_placeholder]
+        state_list = as_list(state_placeholder)
         for placeholder, out_bv in zip(state_list, self.get_outputs(), strict=True):
             placeholder.x.array[:] = out_bv.saved_output.x.array[:]
             placeholder.x.scatter_forward()

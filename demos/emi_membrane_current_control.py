@@ -247,8 +247,8 @@ ue_true = dolfinx.fem.Function(Ve, name="ue_true")
 
 L_true = Im_true("+") * (tr_ve - tr_vi) * dGamma
 truth_problem = dolfinx.fem.petsc.LinearProblem(
-    ufl.extract_blocks(a),
-    ufl.extract_blocks(L_true),
+    ufl.extract_blocks(a),  # type: ignore[arg-type]
+    ufl.extract_blocks(L_true),  # type: ignore[arg-type]
     u=[ui_true, ue_true],
     bcs=[bc],
     petsc_options=petsc_options,
@@ -286,8 +286,8 @@ ue = dolfinx_adjoint.Function(Ve, name="ue")
 
 L = Im("+") * (tr_ve - tr_vi) * dGamma
 problem = dolfinx_adjoint.LinearProblem(
-    ufl.extract_blocks(a),
-    ufl.extract_blocks(L),
+    ufl.extract_blocks(a),  # type: ignore[arg-type]
+    ufl.extract_blocks(L),  # type: ignore[arg-type]
     u=[ui, ue],
     bcs=[bc],
     petsc_options=petsc_options,

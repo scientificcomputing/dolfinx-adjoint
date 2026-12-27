@@ -167,7 +167,24 @@ def sum_form(form: NestedSequence[ufl.Form | None]) -> ufl.Form | None:
         raise TypeError(f"Cannot sum form of type {type(form)}")
 
 
-def compute_adjoint(form: ufl.Form, blocked: bool = True) -> typing.Sequence[typing.Sequence[ufl.Form]] | ufl.Form:
+def expand_form_derivatives(form: ufl.BaseForm) -> ufl.Form | ufl.ZeroBaseForm:
+    """Expand all derivatives in a form.
+
+    Typed wrapper around {py:func}`ufl.algorithms.expand_derivatives`, which accepts both
+    expressions and forms, and is annotated accordingly (or not at all, for UFL<=2026.3).
+
+    Args:
+        form: The form to expand.
+
+    Returns:
+        The form with all derivatives expanded.
+    """
+    return typing.cast(ufl.Form | ufl.ZeroBaseForm, ufl.algorithms.expand_derivatives(form))
+
+
+def compute_adjoint(
+    form: ufl.Form, blocked: bool = True
+) -> typing.Sequence[typing.Sequence[ufl.Form | None]] | ufl.Form:
     """Compute the adjoint of a (possibly blocked) bilinear form.
 
     Args:
@@ -190,7 +207,8 @@ def compute_adjoint(form: ufl.Form, blocked: bool = True) -> typing.Sequence[typ
     adjoint_form = compute_form_adjoint(form)
     if not blocked:
         return adjoint_form
-    return ufl.extract_blocks(adjoint_form)
+    # The return type of ufl.extract_blocks covers forms of any arity (unannotated for UFL<=2026.3)
+    return typing.cast(typing.Sequence[typing.Sequence[ufl.Form | None]], ufl.extract_blocks(adjoint_form))
 
 
 def recursive_replace(

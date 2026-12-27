@@ -303,7 +303,7 @@ direct_solver_options = {
     "ksp_error_if_not_converged": True,
 }
 problem = LinearProblem(
-    ufl.extract_blocks(a),
+    ufl.extract_blocks(a),  # type: ignore[arg-type]
     L_forms,
     u=[uh, ph],
     bcs=bcs,

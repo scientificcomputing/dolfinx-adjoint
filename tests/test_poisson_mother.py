@@ -8,9 +8,9 @@ import numpy.typing as npt
 import pyadjoint
 import pytest
 import ufl
-from ufl.algorithms import expand_derivatives
 
 from dolfinx_adjoint import Function, LinearProblem, NonlinearProblem, assemble_scalar
+from dolfinx_adjoint.ufl_utils import expand_form_derivatives
 
 
 def convergence_rates(r, p):
@@ -48,16 +48,16 @@ def reference_solution(
     J = 1 / 2 * ufl.inner(uh - d, uh - d) * ufl.dx + alpha / 2 * m**2 * ufl.dx
 
     dFdu = ufl.derivative(F, uh, du)
-    dFdudm = expand_derivatives(ufl.derivative(dFdu, m))
+    dFdudm = expand_form_derivatives(ufl.derivative(dFdu, m))
     assert dFdudm.empty()
-    d2Fdudu = expand_derivatives(ufl.derivative(dFdu, uh))
+    d2Fdudu = expand_form_derivatives(ufl.derivative(dFdu, uh))
     assert d2Fdudu.empty()
     dFdm = ufl.derivative(F, m)
-    d2Fdmdm = expand_derivatives(ufl.derivative(dFdm, m))
+    d2Fdmdm = expand_form_derivatives(ufl.derivative(dFdm, m))
     assert d2Fdmdm.empty()
     dJdm = ufl.derivative(J, m)
     dJdu = ufl.derivative(J, uh)
-    d2Jdmdu = expand_derivatives(ufl.derivative(dJdu, m))
+    d2Jdmdu = expand_form_derivatives(ufl.derivative(dJdu, m))
     assert d2Jdmdu.empty()
     d2Jdudu = ufl.derivative(dJdu, uh)
     d2Jdmdm = ufl.derivative(dJdm, m)
