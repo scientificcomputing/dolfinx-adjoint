@@ -206,7 +206,10 @@ a += T * (tr_ui - tr_ue) * tr_vi * dGamma
 # EMI examples.
 
 # +
-sub_tag = dolfinx.mesh.transfer_meshtags_to_submesh(ft, omega_e, e_vertex_to_parent, exterior_to_parent)
+# The order of the two maps differs between DOLFINx 0.11 and 0.12, so pass them by name
+sub_tag = dolfinx.mesh.transfer_meshtags_to_submesh(
+    ft, omega_e, cell_to_parent=exterior_to_parent, vertex_to_parent=e_vertex_to_parent
+)
 omega_e.topology.create_connectivity(omega_e.topology.dim - 1, omega_e.topology.dim)
 bc_dofs = dolfinx.fem.locate_dofs_topological(Ve, omega_e.topology.dim - 1, sub_tag.find(boundary_marker))
 
@@ -247,8 +250,8 @@ ue_true = dolfinx.fem.Function(Ve, name="ue_true")
 
 L_true = Im_true("+") * (tr_ve - tr_vi) * dGamma
 truth_problem = dolfinx.fem.petsc.LinearProblem(
-    ufl.extract_blocks(a),
-    ufl.extract_blocks(L_true),
+    ufl.extract_blocks(a),  # type: ignore[arg-type]
+    ufl.extract_blocks(L_true),  # type: ignore[arg-type]
     u=[ui_true, ue_true],
     bcs=[bc],
     petsc_options=petsc_options,
@@ -286,8 +289,8 @@ ue = dolfinx_adjoint.Function(Ve, name="ue")
 
 L = Im("+") * (tr_ve - tr_vi) * dGamma
 problem = dolfinx_adjoint.LinearProblem(
-    ufl.extract_blocks(a),
-    ufl.extract_blocks(L),
+    ufl.extract_blocks(a),  # type: ignore[arg-type]
+    ufl.extract_blocks(L),  # type: ignore[arg-type]
     u=[ui, ue],
     bcs=[bc],
     petsc_options=petsc_options,

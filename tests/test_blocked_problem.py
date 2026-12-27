@@ -1,3 +1,5 @@
+import typing
+
 from mpi4py import MPI
 
 import basix.ufl
@@ -63,6 +65,9 @@ def test_solver(use_mixed_space: bool, mesh_2D, assert_hessian_matches_finite_di
     f = Function(Z, name="control")
     f.interpolate(lambda x: (np.sin(x[0]), -2 * x[1]))
 
+    # ufl.extract_blocks is typed as a union over all arities
+    a: typing.Any
+    L: typing.Any
     if use_mixed_space:
         W = ufl.MixedFunctionSpace(*[V, Q])
         u, p = ufl.TrialFunctions(W)
@@ -239,6 +244,7 @@ def test_nonlinear_solver(use_mixed_space: bool, mesh_2D, assert_hessian_matches
     x = ufl.SpatialCoordinate(mesh)
     f = 10.0 * ufl.as_vector((ufl.sin(ufl.pi * x[1]), ufl.cos(ufl.pi * x[0])))
 
+    F: typing.Any  # ufl.extract_blocks is typed as a union over all arities
     if use_mixed_space:
         W = ufl.MixedFunctionSpace(*[V, Q])
         v, q = ufl.TestFunctions(W)

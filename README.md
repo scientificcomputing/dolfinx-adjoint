@@ -138,6 +138,8 @@ python3 -m mypy .
 python3 -m pytest -vs tests/
 ```
 
+How to make a release is described in [RELEASING.md](https://github.com/scientificcomputing/dolfinx-adjoint/blob/main/RELEASING.md).
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) for more details.

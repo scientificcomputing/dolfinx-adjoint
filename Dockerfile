@@ -1,5 +1,5 @@
 # Use github pages for docker image
-FROM ghcr.io/scientificcomputing/dolfinx-adjoint:v0.2.1
+FROM ghcr.io/scientificcomputing/dolfinx-adjoint:v0.4.2
 
 # Create user with a home directory
 ARG NB_USER

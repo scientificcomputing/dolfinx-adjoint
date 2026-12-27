@@ -22,6 +22,7 @@ from .typing_utils import MaybeBlocked, MaybeBlockedMatrix
 from .ufl_utils import (
     assign_mixed_parts,
     compute_adjoint,
+    expand_form_derivatives,
     get_sorted_arguments,
     recursive_replace,
     sum_form,
@@ -120,7 +121,9 @@ class HessianTemplates(typing.NamedTuple):
     cross: dict
 
 
-def _pad_blocks_by_part(form: ufl.Form, test_funcs: typing.Sequence[ufl.Argument]) -> list[ufl.Form | ufl.ZeroBaseForm]:
+def _pad_blocks_by_part(
+    form: ufl.Form | ufl.ZeroBaseForm, test_funcs: typing.Sequence[ufl.Argument]
+) -> list[ufl.Form | ufl.ZeroBaseForm]:
     """Split a blocked one-form into one entry per ``test_funcs`` part, in part order.
 
     {py:func}`ufl.extract_blocks` only returns an entry for a part that actually appears in
@@ -139,7 +142,8 @@ def _pad_blocks_by_part(form: ufl.Form, test_funcs: typing.Sequence[ufl.Argument
     if form.empty():
         return padded
     assert isinstance(form, ufl.Form)
-    for block in ufl.extract_blocks(form):
+    # A one-form is split into a flat sequence, with None for the parts that are absent
+    for block in typing.cast(typing.Sequence[ufl.Form | None], ufl.extract_blocks(form)):
         if block is None:
             continue
         args = block.arguments()
@@ -169,7 +173,7 @@ def _build_soa_self_template(
     TLM/fixed template is represented elsewhere in this module (e.g.
     {py:meth}`~dolfinx_adjoint.solvers._ProblemBase._get_or_build_tlm_rhs_templates`).
     """
-    d2Fdu2 = ufl.algorithms.expand_derivatives(ufl.derivative(dFdu_template, state_placeholder, hessian_u_seed))
+    d2Fdu2 = expand_form_derivatives(ufl.derivative(dFdu_template, state_placeholder, hessian_u_seed))
     if d2Fdu2.empty():
         soa_self_form = ufl.ZeroBaseForm((dFdu_template.arguments()[0],))
     else:
@@ -348,7 +352,7 @@ class _ProblemBase(abc.ABC):
                 assert isinstance(state_placeholder, dolfinx.fem.Function)
                 trial_function = ufl.TrialFunction(state_placeholder.function_space)
                 dFdu = ufl.derivative(F_template, state_placeholder, trial_function)
-            self._dFdu_template = ufl.algorithms.expand_derivatives(dFdu)
+            self._dFdu_template = typing.cast(ufl.Form, expand_form_derivatives(dFdu))
         return self._dFdu_template
 
     def _get_or_build_dFdu_adj_template(self) -> ufl.Form | typing.Sequence:
@@ -410,14 +414,16 @@ class _ProblemBase(abc.ABC):
             # that entirely.
             for c, c_placeholder in self._value_placeholders.items():
                 seed = dolfinx.fem.Function(c.function_space, name=f"{c.name}_tlm_seed")
-                dFdm_c = ufl.algorithms.expand_derivatives(-ufl.derivative(F_template, c_placeholder, seed))
+                dFdm_c = expand_form_derivatives(-ufl.derivative(F_template, c_placeholder, seed))
+                tlm_rhs: typing.Any
                 if isinstance(self._u, list):
-                    dFdm_c = _pad_blocks_by_part(dFdm_c, test_funcs)
+                    tlm_rhs = _pad_blocks_by_part(dFdm_c, test_funcs)
+                elif dFdm_c == 0 or dFdm_c.empty():
+                    tlm_rhs = ufl.ZeroBaseForm((test_funcs[0],))
                 else:
-                    if dFdm_c == 0 or dFdm_c.empty():
-                        dFdm_c = ufl.ZeroBaseForm((test_funcs[0],))
+                    tlm_rhs = dFdm_c
                 templates[c] = dolfinx.fem.form(
-                    dFdm_c,
+                    tlm_rhs,
                     jit_options=self._jit_options,
                     form_compiler_options=self._form_compiler_options,
                     entity_maps=self._entity_maps,
@@ -585,9 +591,7 @@ class _ProblemBase(abc.ABC):
                 # comes out a ufl.ZeroBaseForm for LinearProblem as a *result*
                 # of running the same code, not a per-class branch (see
                 # _build_soa_self_template, used below for the scalar case).
-                d2Fdu2 = ufl.algorithms.expand_derivatives(
-                    ufl.derivative(dFdu_template, state_list, self._hessian_u_seed)
-                )
+                d2Fdu2 = expand_form_derivatives(ufl.derivative(dFdu_template, state_list, self._hessian_u_seed))
                 if d2Fdu2.empty():
                     soa_self_form = d2Fdu2
                 else:
@@ -652,7 +656,7 @@ class _ProblemBase(abc.ABC):
 
                 # soa_cross[c]: the SOA right-hand side's contribution from c's
                 # own tangent-linear direction, via dFdu_adj_applied.
-                soa_form = ufl.algorithms.expand_derivatives(ufl.derivative(dFdu_adj_applied, c_placeholder, seed))
+                soa_form = expand_form_derivatives(ufl.derivative(dFdu_adj_applied, c_placeholder, seed))
                 if not (soa_form == 0 or soa_form.empty()):
                     if blocked:
                         soa_cross_templates[c] = [
@@ -679,8 +683,8 @@ class _ProblemBase(abc.ABC):
                 dc = ufl.TestFunction(c.function_space)
                 dL1dm = ufl.derivative(L1, c_placeholder, dc)
                 dL2dm = ufl.derivative(L2, c_placeholder, dc)
-                d2Fdudm = ufl.algorithms.expand_derivatives(ufl.derivative(dL1dm, state_arg, self._hessian_u_seed))
-                fixed_form = ufl.algorithms.expand_derivatives(dL2dm + d2Fdudm)
+                d2Fdudm = expand_form_derivatives(ufl.derivative(dL1dm, state_arg, self._hessian_u_seed))
+                fixed_form = expand_form_derivatives(dL2dm + d2Fdudm)
                 if fixed_form == 0 or fixed_form.empty():
                     fixed_form = ufl.ZeroBaseForm((dc,))
                 fixed_templates[c] = dolfinx.fem.form(
@@ -694,7 +698,7 @@ class _ProblemBase(abc.ABC):
                 # dependency c2's tangent-linear direction, reusing dL1dm.
                 for c2, c2_placeholder in self._value_placeholders.items():
                     seed2 = seed_placeholders[c2]
-                    cross_form = ufl.algorithms.expand_derivatives(ufl.derivative(dL1dm, c2_placeholder, seed2))
+                    cross_form = expand_form_derivatives(ufl.derivative(dL1dm, c2_placeholder, seed2))
                     if cross_form == 0 or cross_form.empty():
                         continue
                     cross_templates[(c, c2)] = dolfinx.fem.form(
@@ -731,7 +735,7 @@ class _ProblemBase(abc.ABC):
         # rather than relying on solver-owned storage identity, since that
         # storage is now shared across every block instead of private to one.
         if self._tlm_solver is None:
-            dFdu_template = self._get_or_build_dFdu_template()  # type: ignore[attr-defined]
+            dFdu_template: typing.Any = self._get_or_build_dFdu_template()
             if isinstance(self._u, list):
                 # Unlike the adjoint operator (which decomposes dF/du back into
                 # blocks itself, inside compat.compute_form_adjoint/
