@@ -38,9 +38,13 @@ class FunctionAssignBlock(Block):
         func: The target :py:class:`dolfinx_adjoint.Function` to which the assignment is made.
         ad_block_tag: Optional tag for identifying the block in the adjoint tape.
             If not provided, a default tag will be generated.
+
+    Note:
+        The adjoint, TLM and Hessian evaluations must return newly allocated vectors, never a buffer
+        shared across calls: pyadjoint stores the returned object itself, without copying it, and
+        accumulates into it in place.
     """
 
-    _working_memory: list[_Function]
     _one: _Function  # Array for storing the value 1.0 for adjoint of broadcast operations
 
     def __init__(
@@ -50,11 +54,6 @@ class FunctionAssignBlock(Block):
         ad_block_tag: str | None = None,
     ):
         super().__init__(ad_block_tag=ad_block_tag)
-
-        # Allocate working memory for adjoint computations
-        self._working_memory = []
-        for i in range(2):
-            self._working_memory.append(create_function_with_special_vector(func, name=f"working_memory_{i}"))
 
         # Extract dependencies
         self.other = None
@@ -70,7 +69,6 @@ class FunctionAssignBlock(Block):
                 self._one = _Function(func.function_space, name="one", annotate=False)
                 self._one.x.array[:] = 1.0
             elif isinstance(other, _Function) and ufl.checks.is_scalar_constant_expression(other):
-                self._working_memory.append(create_function_with_special_vector(other, name="working_memory_2"))
                 self._one = _Function(func.function_space, name="one", annotate=False)
                 self._one.x.array[:] = 1.0
         else:
@@ -84,12 +82,6 @@ class FunctionAssignBlock(Block):
             for op in traverse_unique_terminals(other):
                 if isinstance(op, OverloadedType):
                     self.add_dependency(op, no_duplicates=True)
-
-            # Allocate extra memory for adjoint computations if any of the operands are real functions
-            for op in traverse_unique_terminals(other):
-                if isinstance(op, _Function) and ufl.checks.is_scalar_constant_expression(op):
-                    self._working_memory.append(create_function_with_special_vector(op, name="working_memory_2"))
-                    break
 
     def _replace_with_saved_output(self):
         if self.expr is None:
@@ -135,14 +127,16 @@ class FunctionAssignBlock(Block):
             elif isinstance(bo, dolfinx.fem.Function):
                 if ufl.checks.is_scalar_constant_expression(bo):
                     # Adjoint of a broadcast into a real function (constant stored as Function)
-                    self._working_memory[2].x.array[0] = self._compute_adjoint_of_broadcast(adj_inputs[0], self._one)
-                    return self._working_memory[2].x
+                    adj_output = create_function_with_special_vector(bo)
+                    adj_output.x.array[0] = self._compute_adjoint_of_broadcast(adj_inputs[0], self._one)
+                    return adj_output.x
                 if bo.function_space != prepared.function_space:
                     raise ValueError(
                         "Function spaces of the block variable and prepared function must match for adjoint evaluation."
                     )
-                self._working_memory[0].x.array[:] = adj_inputs[0].array[:]
-                return self._working_memory[0].x
+                adj_output = create_function_with_special_vector(bo)
+                adj_output.x.array[:] = adj_inputs[0].array[:]
+                return adj_output.x
             elif isinstance(bo, dolfinx.fem.Constant):
                 raise NotImplementedError(
                     "Adjoint for Constant assignment not implemented, use dolfinx_adjoint.Constant instead."
@@ -157,13 +151,13 @@ class FunctionAssignBlock(Block):
                 diff_expr = ufl.algorithms.expand_derivatives(
                     ufl.derivative(expr, block_variable.saved_output, adj_input_func)
                 )
-                assign_linear_combination(diff_expr, self._working_memory[0])
-                return self._working_memory[0].x
+                adj_output = create_function_with_special_vector(bo)
+                assign_linear_combination(diff_expr, adj_output)
+                return adj_output.x
             elif isinstance(bo, dolfinx.fem.Function) and ufl.checks.is_scalar_constant_expression(bo):
                 # Differentiate with respect to a real function (constant stored as Function)
                 # Create a perturbation direction in the Real space (value = 1.0)
-                assert len(self._working_memory) == 3, "Working memory not allocated for real function adjoint."
-                direction = self._working_memory[2]
+                direction = create_function_with_special_vector(bo)
                 direction.x.array[0] = 1.0
 
                 # Differentiate expr w.r.t 'bo' in that direction
@@ -172,14 +166,15 @@ class FunctionAssignBlock(Block):
                 )
 
                 # Evaluate the derivative at the DOFs of the target space V
-                diff_eval = self._working_memory[1]
+                diff_eval = create_function_with_special_vector(self.get_outputs()[0].output)
                 assign_linear_combination(diff_expr, diff_eval)
 
                 # Chain rule: dot product of (dz/dr) and adjoint inputs (bar_u)
-                self._working_memory[2].x.array[0] = dolfinx.cpp.la.inner_product(
+                adj_output = create_function_with_special_vector(bo)
+                adj_output.x.array[0] = dolfinx.cpp.la.inner_product(
                     diff_eval.x._cpp_object, adj_input_func.x._cpp_object
                 )
-                return self._working_memory[2].x
+                return adj_output.x
             else:
                 raise NotImplementedError(f"Adjoint for {block_variable=} not implemented.")
 
@@ -193,9 +188,8 @@ class FunctionAssignBlock(Block):
         if self.expr is None:
             return tlm_inputs[0]
         expr = prepared
-        dudm = self._working_memory[0]
-        dudm.x.array[:] = 0.0
-        dudmi = self._working_memory[1]
+        dudm = create_function_with_special_vector(block_variable.output)
+        dudmi = create_function_with_special_vector(block_variable.output)
         for dep in self.get_dependencies():
             if dep.tlm_value:
                 diff_expr = ufl.algorithms.expand_derivatives(ufl.derivative(expr, dep.saved_output, dep.tlm_value))
