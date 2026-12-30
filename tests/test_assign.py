@@ -10,7 +10,7 @@ import pyadjoint
 import pytest
 import ufl
 
-from dolfinx_adjoint import Constant, Function, assemble_scalar, assign
+from dolfinx_adjoint import Constant, Function, assemble_scalar, assign, interpolate
 
 
 @pytest.fixture(scope="module")
@@ -304,3 +304,66 @@ def test_assign_real_function_equals_constant(mesh_1D):
     # Verify the adjoint derivative is correct (should converge at rate ~ 2.0)
     convergence_rate = pyadjoint.taylor_test(rf, r_func, h)
     assert convergence_rate > 1.9, f"Taylor test failed with rate {convergence_rate}"
+
+
+def test_assign_linear_combination_multiple_controls(mesh_1D):
+    """Each operand of a linear combination gets its own adjoint value, weighted by its own coefficient."""
+    pyadjoint.get_working_tape().clear_tape()
+    V = dolfinx.fem.functionspace(mesh_1D, ("Lagrange", 1))
+    u, v, w = Function(V, name="u"), Function(V, name="v"), Function(V, name="w")
+    u.x.array[:] = 1.0
+    v.x.array[:] = 1.0
+    assign(2.0 * u + 3.0 * v, w)
+    J = assemble_scalar(w * ufl.dx)
+
+    dJdu, dJdv = pyadjoint.compute_derivative(J, [pyadjoint.Control(u), pyadjoint.Control(v)], apply_riesz=False)
+
+    g = dolfinx.fem.assemble_vector(dolfinx.fem.form(ufl.TestFunction(V) * ufl.dx))
+    g.scatter_reverse(dolfinx.la.InsertMode.add)
+    g.scatter_forward()
+    np.testing.assert_allclose(dJdu.x.array, 2.0 * g.array)
+    np.testing.assert_allclose(dJdv.x.array, 3.0 * g.array)
+
+
+def test_assign_linear_combination_multiple_constants(mesh_1D):
+    """As above, but for real-space operands, whose adjoint takes a separate code path."""
+    pyadjoint.get_working_tape().clear_tape()
+    V = dolfinx.fem.functionspace(mesh_1D, ("Lagrange", 1))
+    r, s = Constant(mesh_1D, 0.5), Constant(mesh_1D, 0.7)
+    u, v, w = Function(V, name="u"), Function(V, name="v"), Function(V, name="w")
+    u.x.array[:] = 2.0
+    v.x.array[:] = 3.0
+    assign(r * u + s * v, w)
+    J = assemble_scalar(w * ufl.dx)
+
+    dJdr, dJds = pyadjoint.compute_derivative(J, [pyadjoint.Control(r), pyadjoint.Control(s)], apply_riesz=False)
+
+    np.testing.assert_allclose(dJdr.x.array, 2.0)
+    np.testing.assert_allclose(dJds.x.array, 3.0)
+
+
+@pytest.mark.parametrize("weight", [None, 2.0])
+def test_assign_hessian_keeps_adjoint_values(mesh_1D, weight):
+    """The TLM and Hessian sweeps must not overwrite the adjoint value the assignment returned.
+
+    The nonlinear block upstream of the assignment reads that value during the Hessian sweep.
+    """
+    pytest.importorskip("scifem")
+    pyadjoint.get_working_tape().clear_tape()
+    V = dolfinx.fem.functionspace(mesh_1D, ("Lagrange", 1))
+    m = Function(V, name="m")
+    m.x.array[:] = 1.5
+    u = interpolate(m**2, V)
+    w = Function(V, name="w")
+    assign(u if weight is None else weight * u, w)
+    J = assemble_scalar(w**2 * ufl.dx)
+    control = pyadjoint.Control(m)
+    h = Function(V, name="h")
+    h.x.array[:] = 1.0
+
+    pyadjoint.compute_derivative(J, control)
+    Hh = pyadjoint.compute_hessian(J, control, h)
+
+    # For spatially constant m and h, J = c^2 m^4, so h^T H h = 12 c^2 m^2
+    c = 1.0 if weight is None else weight
+    np.testing.assert_allclose(h._ad_dot(Hh), 12 * c**2 * 1.5**2)
