@@ -348,6 +348,7 @@ def test_assign_hessian_keeps_adjoint_values(mesh_1D, weight):
 
     The nonlinear block upstream of the assignment reads that value during the Hessian sweep.
     """
+    pytest.importorskip("scifem")
     pyadjoint.get_working_tape().clear_tape()
     V = dolfinx.fem.functionspace(mesh_1D, ("Lagrange", 1))
     m = Function(V, name="m")
